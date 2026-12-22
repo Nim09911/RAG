@@ -1,0 +1,53 @@
+import pytest
+from config.settings import Settings
+from pydantic import ValidationError
+
+
+@pytest.fixture
+def settings_env(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+    values = {
+        "GEMINI_API_KEY": "gemini-test",
+        "PINECONE_API_KEY": "pinecone-test",
+        "PINECONE_INDEX": "index-test",
+        "REDIS_URL": "redis://localhost:6379/0",
+        "TAVILY_API_KEY": "tavily-test",
+    }
+    for key, value in values.items():
+        monkeypatch.setenv(key, value)
+    return values
+
+
+def test_missing_required_environment_variable_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for key in (
+        "GEMINI_API_KEY",
+        "PINECONE_API_KEY",
+        "PINECONE_INDEX",
+        "REDIS_URL",
+        "TAVILY_API_KEY",
+    ):
+        monkeypatch.delenv(key, raising=False)
+
+    with pytest.raises(ValidationError):
+        Settings()
+
+
+def test_settings_load_from_environment(settings_env: dict[str, str]) -> None:
+    settings = Settings()
+
+    assert settings.gemini_api_key == settings_env["GEMINI_API_KEY"]
+    assert settings.pinecone_api_key == settings_env["PINECONE_API_KEY"]
+    assert settings.pinecone_index == settings_env["PINECONE_INDEX"]
+    assert settings.redis_url == settings_env["REDIS_URL"]
+    assert settings.tavily_api_key == settings_env["TAVILY_API_KEY"]
+
+
+def test_tenant_is_not_a_configuration_field(
+    settings_env: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TENANT_ID", "tenant-test")
+    settings = Settings()
+
+    assert "tenant_id" not in Settings.model_fields
+    assert not hasattr(settings, "tenant_id")

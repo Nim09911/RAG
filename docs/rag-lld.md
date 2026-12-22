@@ -93,7 +93,8 @@ uv add --dev pytest ruff mypy import-linter
 uv sync                                         # install exactly what uv.lock says
 uv lock                                         # refresh uv.lock after editing pyproject.toml
 uv run ruff check . \&\& uv run ruff format --check .
-uv run mypy src
+uv run mypy src config
+PYTHONPATH=src:. uv run lint-imports
 uv run pytest
 uv run uvicorn src.main:app --reload            # start the API
 uv run python scripts/ingest.py path/to/folder  # CLI backfill
@@ -210,7 +211,7 @@ Pinecone metadata carries every Chunk field except `text`. Queries filter on `st
 
 * `pyproject.toml` with uv, ruff, mypy (strict on `src/`), pytest.
 * `config/settings.py`: `Settings` reads GEMINI\_API\_KEY, PINECONE\_API\_KEY, PINECONE\_INDEX, REDIS\_URL, TAVILY\_API\_KEY. Tenant comes from each request’s `UserContext`, not from config. The Redis client is built once in the lifespan from REDIS\_URL (config/redis.py, services/redis.py) and shared.
-* CI runs `uv run ruff check`, `uv run mypy src`, `uv run pytest`.
+* CI runs `uv run ruff check .`, `uv run ruff format --check .`, `uv run mypy src config`, `PYTHONPATH=src:. uv run lint-imports`, and `uv run pytest`.
 
 ## Phase 1: agent loop with mock tool
 
@@ -390,7 +391,7 @@ No phase starts until the previous phase’s gate passes. Phase 6 is on hold, so
 
 |Gate|Must pass before the next phase|Evidence|
 |-|-|-|
-|0 → 1|`uv sync --locked`, `ruff check`, `mypy src`, `pytest` all green in CI; config loads from env|CI run link|
+|0 → 1|`uv sync --locked`, Ruff lint and format checks, `mypy src config`, `lint-imports`, and `pytest` all green in CI; config loads from env|CI run link|
 |1 → 2|Graph test with the fake model cites the mock chunk ID; hitting a budget returns `BUDGET\_EXHAUSTED`|Test output|
 |2 → 3|Ingesting the synthetic set twice gives identical chunk keys and record counts; `validate\_post\_upsert` passes; a parser is chosen for each format|Ingest report, run twice|
 |3 → 4|A 1A query returns 1A; a guest never sees confidential chunks; Pinecone filter and sparse syntax confirmed against the SDK; baseline Recall@K and MRR recorded on dev|Eval output, SDK check|

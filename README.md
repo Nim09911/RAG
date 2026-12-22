@@ -36,4 +36,4 @@ The GitHub Actions workflow runs the locked sync and these checks on pushes and 
 - `tests/`: project tests
 - `docs/`: low-level design and implementation plan
 
-Modules under `src/` use top-level imports such as `schemas.auth`; `config/` remains a top-level package.
+Modules under `src/` use top-level imports such as `schemas.access`; `config/` remains a top-level package.

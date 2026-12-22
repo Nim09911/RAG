@@ -17,7 +17,7 @@ project-root/
 ├── src/
 │   ├── schemas/                 # Shared Pydantic I/O models (the ONLY bridge)
 │   │   ├── retrieval.py         # RetrievalRequest, RetrievalResponse, ChunkCitation, Chunk
-│   │   └── auth.py              # UserContext (built per request from auth), RBACClaims, role to allowed sensitivity map
+│   │   └── access.py            # UserContext (built per request from auth), RBACClaims, role to allowed sensitivity map
 │   │
 │   ├── services/                # Shared infrastructure used by rag and agent
 │   │   ├── redis.py             # Shared async Redis client, built once in lifespan from config/redis.py
@@ -122,7 +122,7 @@ Module map: where each name used in the phase code lives.
 |Cache key, write gate, invalidation|`src/`rag/cache.py (answer cache; see the Cache section)|
 |`deterministic.check\_answer`, `llm\_verifier.verify`|`src/agent/utils/verifier.py`|
 |Shared Gemini token budget (`ratelimit.py`)|`src/common/ratelimit.py`|
-|`Sensitivity`, `Role`, `UserContext`|`src/schemas/auth.py`|
+|`Sensitivity`, `Role`, `UserContext`|`src/schemas/access.py`|
 |`Chunk`, `Citation`, `RetrievalTrace`|`src/schemas/retrieval.py`|
 |`Answer`, `AbstentionReason`|`src/agent/utils/state.py`|
 |Eval datasets and runners|`evals/rag/`, `evals/agent/`|
@@ -217,15 +217,16 @@ Pinecone metadata carries every Chunk field except `text`. Queries filter on `st
 
 ```python
 def build\_graph(model: ChatModel, tools: list\[Tool], budgets: Budgets) -> CompiledGraph:
-    # LangGraph prebuilt ReAct loop with a tool node and a budget check
+    # Explicit StateGraph ReAct loop with agent, tools, budget, and final-answer nodes
     ...
 
 def search\_policies\_mock(query: str, user: UserContext) -> list\[Chunk]:
     return FIXTURE\_CHUNKS  # fixed synthetic chunks with stable IDs
 ```
 
-* Budgets: `max\_tool\_calls=5`, `max\_llm\_calls`, `max\_tokens`, `max\_seconds`. When a budget is hit, the graph ends with `Answer(abstention=AbstentionReason.BUDGET\_EXHAUSTED)`.
+* Budgets are per turn: `max\_tool\_calls\_per\_turn=5`, `max\_model\_calls\_per\_turn=5`, `max\_tokens\_per\_turn=3000`, and `max\_seconds\_per\_turn=60`. When a budget is hit, the graph ends with `Answer(abstention=AbstentionReason.BUDGET\_EXHAUSTED)`. Completed final answers are retained when they reach the token threshold; the threshold blocks additional tool or model work.
 * Tests use a fake chat model that returns scripted tool calls.
+* The loop is assembled explicitly with `StateGraph` nodes and edges so budget checks run after model and tool steps. Budgets reset per graph invocation; retrieved content is returned as JSON-compatible chunk dictionaries, and tool identity is injected from immutable `RunContext`, never from model arguments. `recursion_limit` is set to 25 as a separate graph-execution backstop.
 
 ## Phase 2: ingestion without versioning
 
@@ -417,4 +418,6 @@ Numeric targets (for example Recall@K ≥ TBD) are TBD until the phase 3 baselin
 * Corpus: we set this up ourselves. Format stress set (PDF books and papers, local only, not shared) plus a synthetic policy set with tenants, sensitivity levels and two versions of some documents. Decided.
 * TBD: ingestion pipeline security. Revisit after phase 3.
 * TBD: versioning and chunking diff (delta). Revisit after phase 3.
+
+* Citations are scoped to ToolMessages produced in the current graph invocation, so prior-turn retrieval cannot support later-turn answers. A tool batch containing one error returns `TOOL_ERROR` for the whole batch; successful siblings are not used to answer. A successful tool result that is not a valid JSON list of `Chunk` records also returns `TOOL_ERROR`. The Phase 1 gate proves retrieval and citation presence; it does not verify that the model used every retrieved fact, because independent verification is Phase 7.
 

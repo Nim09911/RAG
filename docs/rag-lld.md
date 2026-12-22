@@ -217,15 +217,16 @@ Pinecone metadata carries every Chunk field except `text`. Queries filter on `st
 
 ```python
 def build\_graph(model: ChatModel, tools: list\[Tool], budgets: Budgets) -> CompiledGraph:
-    # LangGraph prebuilt ReAct loop with a tool node and a budget check
+    # Explicit StateGraph ReAct loop with agent, tools, budget, and final-answer nodes
     ...
 
 def search\_policies\_mock(query: str, user: UserContext) -> list\[Chunk]:
     return FIXTURE\_CHUNKS  # fixed synthetic chunks with stable IDs
 ```
 
-* Budgets: `max\_tool\_calls=5`, `max\_llm\_calls`, `max\_tokens`, `max\_seconds`. When a budget is hit, the graph ends with `Answer(abstention=AbstentionReason.BUDGET\_EXHAUSTED)`.
+* Budgets: `max\_tool\_calls=5`, `max\_llm\_calls`, `max\_tokens`, `max\_seconds`. When a budget is hit, the graph ends with `Answer(abstention=AbstentionReason.BUDGET\_EXHAUSTED)`. Completed final answers are retained when they reach the token threshold; the threshold blocks additional tool or model work.
 * Tests use a fake chat model that returns scripted tool calls.
+* The loop is assembled explicitly with `StateGraph` nodes and edges so budget checks run after model and tool steps. Budgets reset per graph invocation; retrieved content is returned as JSON-compatible chunk dictionaries, and tool identity is injected from immutable `RunContext`, never from model arguments. `recursion_limit` is set to 25 as a separate graph-execution backstop.
 
 ## Phase 2: ingestion without versioning
 

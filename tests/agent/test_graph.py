@@ -7,14 +7,14 @@ from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.tools import tool
 from pydantic import ConfigDict
 
-from agent.utils import graph as graph_module
 from agent.utils.budgets import Budgets
 from agent.utils.context import RunContext
 from agent.utils.graph import build_graph
+from agent.utils.nodes import agent as agent_nodes
 from agent.utils.state import AbstentionReason, Answer
 from agent.utils.tools import rag_tool
 from agent.utils.tools.rag_tool import search_policies_mock_tool
-from schemas.auth import Role, UserContext
+from schemas.access import Role, UserContext
 
 
 class ScriptedChatModel(BaseChatModel):
@@ -22,6 +22,7 @@ class ScriptedChatModel(BaseChatModel):
 
     responses: list[AIMessage]
     calls: int = 0
+    bind_calls: int = 0
 
     @property
     def _llm_type(self) -> str:
@@ -29,6 +30,7 @@ class ScriptedChatModel(BaseChatModel):
 
     def bind_tools(self, tools: Sequence[Any], **kwargs: Any) -> Self:
         del tools, kwargs
+        self.bind_calls += 1
         return self
 
     def _generate(
@@ -50,12 +52,21 @@ def _context() -> RunContext:
 
 def _budgets(**overrides: int | float) -> Budgets:
     values: dict[str, int | float] = {
-        "max_llm_calls": 5,
-        "max_tokens": 10_000,
-        "max_seconds": 30,
+        "max_model_calls_per_turn": 5,
+        "max_tokens_per_turn": 10_000,
+        "max_seconds_per_turn": 30,
     }
     values.update(overrides)
     return Budgets(**values)
+
+
+def test_default_budgets_are_per_turn() -> None:
+    budgets = Budgets()
+
+    assert budgets.max_tool_calls_per_turn == 5
+    assert budgets.max_model_calls_per_turn == 5
+    assert budgets.max_tokens_per_turn == 3_000
+    assert budgets.max_seconds_per_turn == 60
 
 
 def test_react_graph_returns_citation_from_mock_tool() -> None:
@@ -88,6 +99,7 @@ def test_react_graph_returns_citation_from_mock_tool() -> None:
     assert "user_id" not in search_policies_mock_tool.args
     assert "tenant_id" not in search_policies_mock_tool.args
     assert "role" not in search_policies_mock_tool.args
+    assert model.bind_calls == 1
 
 
 def test_tool_uses_run_context_identity(monkeypatch: Any) -> None:
@@ -153,7 +165,7 @@ def test_tool_call_budget_returns_budget_abstention() -> None:
             )
         ]
     )
-    graph = build_graph(model, [search_policies_mock_tool], _budgets(max_tool_calls=1))
+    graph = build_graph(model, [search_policies_mock_tool], _budgets(max_tool_calls_per_turn=1))
 
     result = graph.invoke(
         {"messages": [{"role": "user", "content": "How much annual leave?"}]},
@@ -163,6 +175,35 @@ def test_tool_call_budget_returns_budget_abstention() -> None:
     answer = result["answer"]
     assert isinstance(answer, Answer)
     assert answer.abstention == AbstentionReason.BUDGET_EXHAUSTED
+
+
+def test_model_call_budget_returns_budget_abstention() -> None:
+    model = ScriptedChatModel(
+        responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "search_policies",
+                        "args": {"query": "annual leave"},
+                        "id": "call-model-budget",
+                        "type": "tool_call",
+                    }
+                ],
+            )
+        ]
+    )
+    graph = build_graph(model, [search_policies_mock_tool], _budgets(max_model_calls_per_turn=1))
+
+    result = graph.invoke(
+        {"messages": [{"role": "user", "content": "How much annual leave?"}]},
+        context=_context(),
+    )
+
+    answer = result["answer"]
+    assert isinstance(answer, Answer)
+    assert answer.abstention == AbstentionReason.BUDGET_EXHAUSTED
+    assert model.calls == 1
 
 
 def test_answer_without_retrieval_abstains() -> None:
@@ -213,7 +254,7 @@ def test_tool_failure_returns_tool_error_abstention() -> None:
 
 def test_tool_time_overrun_prevents_another_model_call(monkeypatch: Any) -> None:
     now = [100.0]
-    monkeypatch.setattr(graph_module, "monotonic", lambda: now[0])
+    monkeypatch.setattr(agent_nodes, "monotonic", lambda: now[0])
 
     @tool("slow_search", description="A slow search tool for testing.")
     def slow_search(query: str) -> str:
@@ -236,7 +277,7 @@ def test_tool_time_overrun_prevents_another_model_call(monkeypatch: Any) -> None
             AIMessage(content="This response must not be used."),
         ]
     )
-    graph = build_graph(model, [slow_search], _budgets(max_seconds=0.5))
+    graph = build_graph(model, [slow_search], _budgets(max_seconds_per_turn=0.5))
 
     result = graph.invoke(
         {"messages": [{"role": "user", "content": "Search."}]},
@@ -269,7 +310,7 @@ def test_final_answer_is_kept_when_total_token_budget_is_reached() -> None:
             ),
         ]
     )
-    graph = build_graph(model, [search_policies_mock_tool], _budgets(max_tokens=10))
+    graph = build_graph(model, [search_policies_mock_tool], _budgets(max_tokens_per_turn=10))
 
     result = graph.invoke(
         {"messages": [{"role": "user", "content": "How much annual leave?"}]},
@@ -301,7 +342,7 @@ def test_second_invocation_resets_per_run_budgets() -> None:
             AIMessage(content="Employees receive 22 days of annual leave."),
         ]
     )
-    graph = build_graph(model, [search_policies_mock_tool], _budgets(max_tool_calls=1))
+    graph = build_graph(model, [search_policies_mock_tool], _budgets(max_tool_calls_per_turn=1))
 
     first = graph.invoke(
         {"messages": [{"role": "user", "content": "First turn."}]}, context=_context()

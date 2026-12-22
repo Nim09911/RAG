@@ -6,7 +6,7 @@ from langgraph.prebuilt import ToolRuntime
 
 from agent.utils.context import RunContext
 from agent.utils.state import AgentState
-from schemas.auth import Sensitivity, UserContext
+from schemas.access import Sensitivity, UserContext
 from schemas.retrieval import Chunk
 
 FIXTURE_CHUNKS = [

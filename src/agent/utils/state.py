@@ -30,7 +30,7 @@ class Answer(BaseModel):
 class AgentState(TypedDict, total=False):
     messages: Annotated[list[AnyMessage], add_messages]
     answer: Answer | None
-    llm_calls: int
-    token_count: int
+    model_calls_this_turn: int
+    tokens_this_turn: int
     started_at: float
     _initial_message_count: int

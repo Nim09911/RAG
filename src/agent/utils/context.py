@@ -1,6 +1,6 @@
 from pydantic import BaseModel, ConfigDict
 
-from schemas.auth import UserContext
+from schemas.access import UserContext
 
 
 class RunContext(BaseModel):

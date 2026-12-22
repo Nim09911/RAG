@@ -3,7 +3,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 
-from schemas.auth import Sensitivity
+from schemas.access import Sensitivity
 
 
 class Chunk(BaseModel):

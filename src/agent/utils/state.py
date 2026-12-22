@@ -33,4 +33,4 @@ class AgentState(TypedDict, total=False):
     llm_calls: int
     token_count: int
     started_at: float
-    initial_tool_messages: int
+    _initial_message_count: int

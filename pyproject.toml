@@ -42,6 +42,7 @@ mypy_path = ["src", "."]
 
 [tool.importlinter]
 root_packages = ["config", "schemas", "agent", "rag"]
+include_external_packages = true
 
 [[tool.importlinter.contracts]]
 name = "Redis configuration depends on settings"
@@ -49,10 +50,17 @@ type = "layers"
 layers = ["config.redis", "config.settings"]
 
 [[tool.importlinter.contracts]]
-name = "Agent must not import RAG"
+name = "Agent must not import infrastructure"
 type = "forbidden"
 source_modules = ["agent"]
-forbidden_modules = ["rag"]
+forbidden_modules = ["rag", "pinecone", "pypdf", "PyPDF2", "docx", "bs4"]
+allow_indirect_imports = false
+
+[[tool.importlinter.contracts]]
+name = "RAG must not import agent"
+type = "forbidden"
+source_modules = ["rag"]
+forbidden_modules = ["agent"]
 allow_indirect_imports = false
 
 [dependency-groups]

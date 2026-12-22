@@ -419,3 +419,5 @@ Numeric targets (for example Recall@K ≥ TBD) are TBD until the phase 3 baselin
 * TBD: ingestion pipeline security. Revisit after phase 3.
 * TBD: versioning and chunking diff (delta). Revisit after phase 3.
 
+* Citations are scoped to ToolMessages produced in the current graph invocation, so prior-turn retrieval cannot support later-turn answers. A tool batch containing one error returns `TOOL_ERROR` for the whole batch; successful siblings are not used to answer. A successful tool result that is not a valid JSON list of `Chunk` records also returns `TOOL_ERROR`. The Phase 1 gate proves retrieval and citation presence; it does not verify that the model used every retrieved fact, because independent verification is Phase 7.
+

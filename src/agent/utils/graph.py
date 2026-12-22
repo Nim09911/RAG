@@ -10,11 +10,17 @@ from langchain_core.tools import BaseTool
 from langgraph.graph import END, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.prebuilt import ToolNode
+from pydantic import ValidationError
 
 from agent.utils.budgets import Budgets
 from agent.utils.context import RunContext
 from agent.utils.state import AbstentionReason, AgentState, Answer
 from schemas.retrieval import Chunk, Citation
+
+
+class ToolOutputError(Exception):
+    pass
+
 
 CompiledGraph = CompiledStateGraph[AgentState, RunContext, AgentState, AgentState]
 
@@ -46,33 +52,41 @@ def _text_content(content: str | list[str | dict[str, Any]]) -> str:
 def _citations(messages: Sequence[BaseMessage]) -> list[Citation]:
     citations: list[Citation] = []
     for message in messages:
-        if not isinstance(message, ToolMessage) or not isinstance(message.content, str):
+        if not isinstance(message, ToolMessage):
             continue
+        if message.status == "error":
+            raise ToolOutputError("Tool execution failed")
         try:
-            raw_chunks = json.loads(message.content)
-        except json.JSONDecodeError as error:
-            raise ValueError("Tool returned malformed chunk JSON") from error
-        if not isinstance(raw_chunks, list):
-            raise ValueError("Tool output must be a list of chunks")
-        for raw_chunk in raw_chunks:
-            chunk = Chunk.model_validate(raw_chunk)
-            citations.append(
-                Citation(
-                    document_id=chunk.document_id,
-                    version=chunk.version,
-                    chunk_id=chunk.chunk_id,
-                    span=chunk.text,
-                    page_number=chunk.page_number,
-                    section_path=chunk.section_path,
-                    source_uri=chunk.source_uri,
-                    char_start=None,
+            if isinstance(message.content, str):
+                raw_chunks = json.loads(message.content)
+            elif isinstance(message.content, list):
+                raw_chunks = message.content
+            else:
+                raise ToolOutputError("Tool output must be JSON or a list")
+            if not isinstance(raw_chunks, list):
+                raise ToolOutputError("Tool output must be a list of chunks")
+            for raw_chunk in raw_chunks:
+                chunk = Chunk.model_validate(raw_chunk)
+                citations.append(
+                    Citation(
+                        document_id=chunk.document_id,
+                        version=chunk.version,
+                        chunk_id=chunk.chunk_id,
+                        span=chunk.text,
+                        page_number=chunk.page_number,
+                        section_path=chunk.section_path,
+                        source_uri=chunk.source_uri,
+                        char_start=None,
+                    )
                 )
-            )
+        except (json.JSONDecodeError, ValidationError) as error:
+            raise ToolOutputError("Tool returned malformed chunk output") from error
     return citations
 
 
 def build_graph(model: BaseChatModel, tools: list[BaseTool], budgets: Budgets) -> CompiledGraph:
     tool_node = ToolNode(tools, handle_tool_errors=True)
+    bound_model = model.bind_tools(tools)
 
     def initialize(state: AgentState) -> AgentState:
         messages = state.get("messages", [])
@@ -82,13 +96,13 @@ def build_graph(model: BaseChatModel, tools: list[BaseTool], budgets: Budgets) -
                 "started_at": monotonic(),
                 "llm_calls": 0,
                 "token_count": 0,
-                "initial_tool_messages": _tool_call_count(messages),
+                "_initial_message_count": len(messages),
             },
         )
 
     def call_model(state: AgentState) -> dict[str, object]:
         messages = state.get("messages", [])
-        response = model.bind_tools(tools).invoke(messages)
+        response = bound_model.invoke(messages)
         if not isinstance(response, AIMessage):
             raise TypeError("Chat model must return an AIMessage")
         return {
@@ -99,14 +113,15 @@ def build_graph(model: BaseChatModel, tools: list[BaseTool], budgets: Budgets) -
 
     def route_after_model(state: AgentState) -> str:
         messages = state.get("messages", [])
+        initial_message_count = state.get("_initial_message_count", 0)
+        run_messages = messages[initial_message_count:]
         last = messages[-1]
         if not isinstance(last, AIMessage):
             raise TypeError("Expected an AIMessage from the agent node")
-        tool_calls_this_run = _tool_call_count(messages) - state.get("initial_tool_messages", 0)
         if _elapsed(state) >= budgets.max_seconds:
             return "budget_exceeded"
         if last.tool_calls:
-            if tool_calls_this_run + len(last.tool_calls) > budgets.max_tool_calls:
+            if _tool_call_count(run_messages) + len(last.tool_calls) > budgets.max_tool_calls:
                 return "budget_exceeded"
             if state.get("token_count", 0) >= budgets.max_tokens:
                 return "budget_exceeded"
@@ -117,8 +132,11 @@ def build_graph(model: BaseChatModel, tools: list[BaseTool], budgets: Budgets) -
 
     def route_after_tools(state: AgentState) -> str:
         messages = state.get("messages", [])
+        run_messages = messages[state.get("_initial_message_count", 0) :]
         if any(
-            message.status == "error" for message in messages if isinstance(message, ToolMessage)
+            message.status == "error"
+            for message in run_messages
+            if isinstance(message, ToolMessage)
         ):
             return "tool_error"
         if _elapsed(state) >= budgets.max_seconds:
@@ -131,8 +149,12 @@ def build_graph(model: BaseChatModel, tools: list[BaseTool], budgets: Budgets) -
 
     def finalize(state: AgentState) -> dict[str, Answer]:
         messages = state.get("messages", [])
+        run_messages = messages[state.get("_initial_message_count", 0) :]
         last = messages[-1]
-        citations = _citations(messages)
+        try:
+            citations = _citations(run_messages)
+        except ToolOutputError:
+            return {"answer": Answer(text="", abstention=AbstentionReason.TOOL_ERROR)}
         if not citations:
             return {"answer": Answer(text="", abstention=AbstentionReason.NO_EVIDENCE)}
         if not isinstance(last, AIMessage):

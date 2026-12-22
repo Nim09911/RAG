@@ -315,3 +315,71 @@ def test_second_invocation_resets_per_run_budgets() -> None:
     assert isinstance(answer, Answer)
     assert answer.abstention is None
     assert answer.citations[0].chunk_id == "fixture-chunk-1A"
+
+
+def test_citations_do_not_leak_between_turns() -> None:
+    model = ScriptedChatModel(
+        responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "search_policies",
+                        "args": {"query": "annual leave"},
+                        "id": "call-first-turn",
+                        "type": "tool_call",
+                    }
+                ],
+            ),
+            AIMessage(content="Employees receive 22 days of annual leave."),
+            AIMessage(content="Answer from no new retrieval."),
+        ]
+    )
+    graph = build_graph(model, [search_policies_mock_tool], _budgets())
+
+    first = graph.invoke(
+        {"messages": [{"role": "user", "content": "How much annual leave?"}]},
+        context=_context(),
+    )
+    second = graph.invoke(
+        {"messages": [*first["messages"], {"role": "user", "content": "Answer again."}]},
+        context=_context(),
+    )
+
+    answer = second["answer"]
+    assert isinstance(answer, Answer)
+    assert answer.abstention == AbstentionReason.NO_EVIDENCE
+    assert answer.citations == []
+
+
+def test_non_json_successful_tool_output_returns_tool_error() -> None:
+    @tool("plain_search", description="A search tool that returns plain text.")
+    def plain_search(query: str) -> str:
+        return f"plain result: {query}"
+
+    model = ScriptedChatModel(
+        responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "plain_search",
+                        "args": {"query": "annual leave"},
+                        "id": "call-plain",
+                        "type": "tool_call",
+                    }
+                ],
+            ),
+            AIMessage(content="This text must not become an answer."),
+        ]
+    )
+    graph = build_graph(model, [plain_search], _budgets())
+
+    result = graph.invoke(
+        {"messages": [{"role": "user", "content": "Search plain text."}]},
+        context=_context(),
+    )
+
+    answer = result["answer"]
+    assert isinstance(answer, Answer)
+    assert answer.abstention == AbstentionReason.TOOL_ERROR
